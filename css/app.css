@@ -34,6 +34,7 @@
   --ease: cubic-bezier(.2, .8, .2, 1);
   --ease-out: cubic-bezier(.16, 1, .3, 1);
   --spring: cubic-bezier(.34, 1.4, .64, 1);
+  --ios: cubic-bezier(.32, .72, 0, 1);
 
   --sat: env(safe-area-inset-top, 0px);
   --sab: env(safe-area-inset-bottom, 0px);
@@ -219,7 +220,7 @@ button.cell:active, a.cell:active { background: var(--fill); }
 .tasks { background: var(--card); border-radius: var(--r); overflow: hidden; box-shadow: var(--shadow); }
 .swipe {
   position: relative; overflow: hidden;
-  transition: height var(--dur) var(--ease), opacity var(--dur) var(--ease);
+  transition: height 320ms var(--ios), opacity 220ms var(--ease);
 }
 .swipe + .swipe .row::before { content: ""; position: absolute; top: 0; right: 0; left: 52px; height: .5px; background: var(--sep); }
 .act-left, .act-right { position: absolute; top: 0; bottom: 0; display: flex; }
@@ -240,7 +241,7 @@ button.cell:active, a.cell:active { background: var(--fill); }
   position: relative; display: flex; align-items: flex-start; gap: 12px;
   background: var(--card); padding: 11px 14px 11px 12px; min-height: 52px;
   touch-action: pan-y; user-select: none; -webkit-user-select: none;
-  transition: transform var(--dur) var(--ease-out), background var(--dur-fast);
+  transition: transform 380ms var(--ios), background var(--dur-fast);
   will-change: transform;
 }
 .swipe.dragging .row { transition: none; }
@@ -261,6 +262,11 @@ button.cell:active, a.cell:active { background: var(--fill); }
 .row.done .check .ring2, .row.completing .check .ring2 { background: var(--cc, var(--accent)); border-color: var(--cc, var(--accent)); }
 .row.done .check .ring2 svg.i, .row.completing .check .ring2 svg.i { opacity: 1; transform: scale(1); }
 .row.prio-3 .check .ring2 { border-width: 2.5px; }
+.row.completing .check .ring2 { animation: checkPop 420ms var(--spring); }
+@keyframes checkPop { 0% { transform: scale(.7); } 55% { transform: scale(1.18); } 100% { transform: scale(1); } }
+.row.completing .rtitle .t { text-decoration: line-through; text-decoration-color: var(--label-3); }
+.row .rtitle, .row .meta { transition: color var(--dur), opacity 300ms var(--ease); }
+.row.completing .meta { opacity: .55; }
 
 .rbody { flex: 1; min-width: 0; padding-top: 1px; display: block; text-align: left; color: inherit; font-size: 17px; }
 .rtitle { font-size: 17px; line-height: 1.3; overflow-wrap: anywhere; transition: color var(--dur); }
@@ -294,18 +300,19 @@ button.cell:active, a.cell:active { background: var(--fill); }
 /* ============ Sheets ============ */
 .scrim {
   position: fixed; inset: 0; z-index: 40; background: var(--scrim);
-  opacity: 0; transition: opacity var(--dur) var(--ease);
+  opacity: 0; transition: opacity 300ms var(--ease);
 }
-.scrim.in { opacity: 1; }
+.scrim.in { opacity: 1; transition-duration: 450ms; }
 .sheet {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 41;
   max-width: var(--maxw); margin: 0 auto;
   max-height: calc(100dvh - var(--sat) - 12px);
   background: var(--bg); border-radius: 14px 14px 0 0; box-shadow: var(--shadow-up);
   display: flex; flex-direction: column;
-  transform: translateY(100%); transition: transform var(--dur-slow) var(--ease-out);
+  transform: translateY(100%); transition: transform 340ms var(--ios); /* closing: quicker */
+  will-change: transform;
 }
-.sheet.in { transform: translateY(0); }
+.sheet.in { transform: translateY(0); transition-duration: 500ms; } /* opening */
 .sheet.dragging { transition: none; }
 .sheet.tall { height: calc(100dvh - var(--sat) - 12px); }
 .grabber { width: 36px; height: 5px; border-radius: 3px; background: var(--fill-2); margin: 6px auto 0; flex: none; }
@@ -413,20 +420,42 @@ button.cell:active, a.cell:active { background: var(--fill); }
   background: rgba(30, 30, 32, .94); color: #fff; border-radius: 14px;
   display: flex; align-items: center; gap: 14px; padding: 0 6px 0 16px; min-height: 48px;
   font-size: 15px; font-weight: 500; box-shadow: 0 10px 30px rgba(0,0,0,.25);
-  transition: opacity var(--dur) var(--ease), transform var(--dur) var(--ease-out);
+  transition: opacity 220ms var(--ease), transform 420ms var(--spring);
   max-width: calc(100% - 32px); white-space: nowrap;
+  view-transition-name: toast;
 }
 @media (prefers-color-scheme: dark) { #toast { background: rgba(58, 58, 60, .96); } }
 #toast.show { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
 #toast button { color: #64B5FF; font-weight: 600; height: 44px; padding: 0 10px; border-radius: 10px; }
 
 /* ============ Motion ============ */
-.view-enter { animation: viewIn var(--dur) var(--ease-out); }
-@keyframes viewIn { from { opacity: 0; transform: translateX(14px); } to { opacity: 1; transform: none; } }
-.view-back { animation: viewBack var(--dur) var(--ease-out); }
-@keyframes viewBack { from { opacity: 0; transform: translateX(-14px); } to { opacity: 1; transform: none; } }
+/* Fallback page change (older iOS without View Transitions) */
+.view-enter { animation: viewIn 380ms var(--ios); }
+@keyframes viewIn { from { opacity: 0; transform: translateX(36px); } to { opacity: 1; transform: none; } }
+.view-back { animation: viewBack 380ms var(--ios); }
+@keyframes viewBack { from { opacity: 0; transform: translateX(-36px); } to { opacity: 1; transform: none; } }
+.view-fade { animation: viewFade 240ms var(--ease); }
+@keyframes viewFade { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+/* After an edge swipe the previous page slides in from under it */
+.view-edge { animation: viewEdge 340ms var(--ios); }
+@keyframes viewEdge { from { opacity: .4; transform: translateX(-28%); } to { opacity: 1; transform: none; } }
+#view.edge-drag { transition: none; }
+#view.edge-settle { transition: transform 260ms var(--ios); }
 .pop-in { animation: popIn var(--dur) var(--ease-out); }
 @keyframes popIn { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
+
+/* iOS-style push / pop between pages (View Transitions API, iOS 18+) */
+#bottom-bar { view-transition-name: bottom-bar; }
+::view-transition-group(root) { animation-duration: 460ms; animation-timing-function: var(--ios); }
+html[data-nav="fwd"]::view-transition-old(root) { animation: vtOutLeft 460ms var(--ios) both; }
+html[data-nav="fwd"]::view-transition-new(root) { animation: vtInRight 460ms var(--ios) both; box-shadow: -12px 0 32px rgba(0,0,0,.14); }
+html[data-nav="back"]::view-transition-old(root) { animation: vtOutRight 400ms var(--ios) both; z-index: 2; box-shadow: -12px 0 32px rgba(0,0,0,.14); }
+html[data-nav="back"]::view-transition-new(root) { animation: vtInLeft 400ms var(--ios) both; z-index: 1; }
+::view-transition-old(bottom-bar), ::view-transition-new(bottom-bar) { animation-duration: 220ms; }
+@keyframes vtInRight { from { transform: translateX(100%); } to { transform: none; } }
+@keyframes vtOutLeft { from { transform: none; } to { transform: translateX(-28%); filter: brightness(.94); } }
+@keyframes vtOutRight { from { transform: none; } to { transform: translateX(100%); } }
+@keyframes vtInLeft { from { transform: translateX(-28%); filter: brightness(.94); } to { transform: none; } }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 1ms !important; transition-duration: 1ms !important; }
