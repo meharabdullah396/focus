@@ -97,10 +97,11 @@ svg.i { width: 22px; height: 22px; flex: none; stroke: currentColor; fill: none;
 svg.i.sm { width: 16px; height: 16px; }
 svg.i.xs { width: 13px; height: 13px; stroke-width: 2.4; }
 
-#view {
+#view, .view-clone {
   max-width: var(--maxw);
   margin: 0 auto;
-  padding: calc(var(--sat) + 8px) calc(var(--gutter) + var(--sar)) calc(var(--sab) + 110px) calc(var(--gutter) + var(--sal));
+  /* extra top room: iOS blurs the strip just under the status bar */
+  padding: calc(var(--sat) + 22px) calc(var(--gutter) + var(--sar)) calc(var(--sab) + 110px) calc(var(--gutter) + var(--sal));
 }
 
 /* ============ Top bar ============ */
@@ -292,7 +293,7 @@ button.cell:active, a.cell:active { background: var(--fill); }
 .show-more { width: 100%; text-align: left; color: var(--accent-text); font-size: 15px; font-weight: 500; padding: 14px 4px 4px; }
 
 /* ============ Search ============ */
-.search-bar { position: sticky; top: 0; z-index: 5; background: var(--bg); display: flex; align-items: center; gap: 10px; padding: 6px 0 10px; margin-top: -8px; padding-top: calc(var(--sat) + 8px); margin-top: calc(-1 * (var(--sat) + 8px)); }
+.search-bar { position: sticky; top: 0; z-index: 5; background: var(--bg); display: flex; align-items: center; gap: 10px; padding: 6px 0 10px; padding-top: calc(var(--sat) + 22px); margin-top: calc(-1 * (var(--sat) + 22px)); }
 .search-field { flex: 1; display: flex; align-items: center; gap: 6px; background: var(--fill); border-radius: 11px; height: 40px; padding: 0 10px; color: var(--label-2); }
 .search-field input { flex: 1; border: 0; background: none; outline: none; color: var(--label); font-size: 17px; min-width: 0; }
 .search-field input::placeholder { color: var(--label-2); }
@@ -422,7 +423,6 @@ button.cell:active, a.cell:active { background: var(--fill); }
   font-size: 15px; font-weight: 500; box-shadow: 0 10px 30px rgba(0,0,0,.25);
   transition: opacity 220ms var(--ease), transform 420ms var(--spring);
   max-width: calc(100% - 32px); white-space: nowrap;
-  view-transition-name: toast;
 }
 @media (prefers-color-scheme: dark) { #toast { background: rgba(58, 58, 60, .96); } }
 #toast.show { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
@@ -436,26 +436,16 @@ button.cell:active, a.cell:active { background: var(--fill); }
 @keyframes viewBack { from { opacity: 0; transform: translateX(-36px); } to { opacity: 1; transform: none; } }
 .view-fade { animation: viewFade 240ms var(--ease); }
 @keyframes viewFade { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
-/* After an edge swipe the previous page slides in from under it */
-.view-edge { animation: viewEdge 340ms var(--ios); }
-@keyframes viewEdge { from { opacity: .4; transform: translateX(-28%); } to { opacity: 1; transform: none; } }
-#view.edge-drag { transition: none; }
-#view.edge-settle { transition: transform 260ms var(--ios); }
 .pop-in { animation: popIn var(--dur) var(--ease-out); }
 @keyframes popIn { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
 
-/* iOS-style push / pop between pages (View Transitions API, iOS 18+) */
-#bottom-bar { view-transition-name: bottom-bar; }
-::view-transition-group(root) { animation-duration: 460ms; animation-timing-function: var(--ios); }
-html[data-nav="fwd"]::view-transition-old(root) { animation: vtOutLeft 460ms var(--ios) both; }
-html[data-nav="fwd"]::view-transition-new(root) { animation: vtInRight 460ms var(--ios) both; box-shadow: -12px 0 32px rgba(0,0,0,.14); }
-html[data-nav="back"]::view-transition-old(root) { animation: vtOutRight 400ms var(--ios) both; z-index: 2; box-shadow: -12px 0 32px rgba(0,0,0,.14); }
-html[data-nav="back"]::view-transition-new(root) { animation: vtInLeft 400ms var(--ios) both; z-index: 1; }
-::view-transition-old(bottom-bar), ::view-transition-new(bottom-bar) { animation-duration: 220ms; }
-@keyframes vtInRight { from { transform: translateX(100%); } to { transform: none; } }
-@keyframes vtOutLeft { from { transform: none; } to { transform: translateX(-28%); filter: brightness(.94); } }
-@keyframes vtOutRight { from { transform: none; } to { transform: translateX(100%); } }
-@keyframes vtInLeft { from { transform: translateX(-28%); filter: brightness(.94); } to { transform: none; } }
+/* iOS-style push / pop: the page being left is drawn on a "ghost" layer,
+   so there is always a real page behind (no empty/black gap). */
+.ghost { position: fixed; inset: 0; overflow: hidden; background: var(--bg); pointer-events: none; }
+.ghost.under { z-index: 1; }
+.ghost.over { z-index: 12; box-shadow: -12px 0 32px rgba(0,0,0,.18); }
+#view.nav-front { position: relative; z-index: 11; background: var(--bg); min-height: 100dvh; box-shadow: -12px 0 32px rgba(0,0,0,.18); }
+@media (prefers-color-scheme: dark) { .ghost.over, #view.nav-front { box-shadow: -12px 0 32px rgba(0,0,0,.6); } }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 1ms !important; transition-duration: 1ms !important; }
