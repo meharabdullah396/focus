@@ -1,5 +1,5 @@
 // Focus service worker: offline app shell + push notifications.
-const VERSION = "focus-v1";
+const VERSION = "focus-v2";
 const SHELL = [
   "./", "index.html", "config.js", "manifest.webmanifest", "css/app.css",
   "js/app.js", "js/store.js", "js/util.js", "js/icons.js", "vendor/supabase.js",
