@@ -443,6 +443,7 @@ button.cell:active, a.cell:active { background: var(--fill); }
    so there is always a real page behind (no empty/black gap). */
 .ghost { position: fixed; inset: 0; overflow: hidden; background: var(--bg); pointer-events: none; }
 .ghost.under { z-index: 1; }
+.shade { position: fixed; inset: 0; background: #000; opacity: 0; pointer-events: none; }
 .ghost.over { z-index: 12; box-shadow: -12px 0 32px rgba(0,0,0,.18); }
 #view.nav-front { position: relative; z-index: 11; background: var(--bg); min-height: 100dvh; box-shadow: -12px 0 32px rgba(0,0,0,.18); }
 @media (prefers-color-scheme: dark) { .ghost.over, #view.nav-front { box-shadow: -12px 0 32px rgba(0,0,0,.6); } }
