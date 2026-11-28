@@ -44,8 +44,16 @@ function makeGhost(html, scrollY, cls) {
   document.body.insertBefore(g, $bar);
   return g;
 }
+// A plain dark layer for the "dimmed page behind" look. (CSS filters on the whole page
+// make iPhone Safari draw nothing — that was the black screen.)
+function makeShade(z) {
+  const s = document.createElement("div");
+  s.className = "shade"; s.style.zIndex = z;
+  document.body.insertBefore(s, $bar);
+  return s;
+}
 function clearNav() {
-  if (navAnim) { navAnim.anims.forEach((a) => a.cancel()); navAnim.ghost.remove(); navAnim = null; }
+  if (navAnim) { navAnim.anims.forEach((a) => a.cancel()); navAnim.ghost.remove(); navAnim.shade.remove(); navAnim = null; }
   $view.classList.remove("nav-front");
   $view.style.transform = ""; $view.style.transition = "";
 }
@@ -58,21 +66,25 @@ function transition(dir, update, { sync = false } = {}) {
   const w = window.innerWidth;
   const fwd = dir === "fwd";
   const ghost = makeGhost(oldHTML, oldY, fwd ? "under" : "over");
+  const shade = makeShade(fwd ? 2 : 11);
   const opts = { duration: fwd ? 440 : 400, easing: EASE_IOS, fill: "both" };
   let anims;
   if (fwd) {
+    // new page slides in from the right over the old one
     $view.classList.add("nav-front");
     anims = [
       $view.animate([{ transform: `translateX(${w}px)` }, { transform: "translateX(0)" }], opts),
-      ghost.animate([{ transform: "translateX(0)", filter: "brightness(1)" }, { transform: `translateX(${-w * 0.28}px)`, filter: "brightness(.88)" }], opts),
+      ghost.animate([{ transform: "translateX(0)" }, { transform: `translateX(${-w * 0.28}px)` }], opts),
+      shade.animate([{ opacity: 0 }, { opacity: 0.14 }], opts),
     ];
   } else {
+    // old page (ghost) slides off to the right; the new page stays put underneath
     anims = [
       ghost.animate([{ transform: "translateX(0)" }, { transform: `translateX(${w}px)` }], opts),
-      $view.animate([{ transform: `translateX(${-w * 0.28}px)`, filter: "brightness(.88)" }, { transform: "translateX(0)", filter: "brightness(1)" }], opts),
+      shade.animate([{ opacity: 0.14 }, { opacity: 0 }], opts),
     ];
   }
-  const mine = { ghost, anims };
+  const mine = { ghost, shade, anims };
   navAnim = mine;
   anims[0].finished.then(() => { if (navAnim === mine) clearNav(); }).catch(() => {});
 }
@@ -538,8 +550,9 @@ document.addEventListener("touchmove", (e) => {
       edge.lock = true;
       clearNav();
       // draw the page we're going back to underneath
-      edgeGhost?.remove();
+      edgeGhost?.remove(); edgeShade?.remove();
       edgeGhost = makeGhost(viewHTML(stack[depth - 1] || { name: "home" }), scrollPos[depth - 1] || 0, "under");
+      edgeShade = makeShade(2);
       $view.classList.add("nav-front");
     } else if (Math.abs(dy) > 8 || dx < -8) { edge = null; return; }
     else return;
@@ -551,17 +564,16 @@ document.addEventListener("touchmove", (e) => {
   edge.dx = Math.max(0, dx);
   setEdge(edge.dx);
 }, { passive: false });
-let edgeGhost = null;
+let edgeGhost = null, edgeShade = null;
 function setEdge(x) {
   const w = window.innerWidth, p = Math.min(1, x / w);
   $view.style.transform = `translateX(${x}px)`;
-  if (edgeGhost) {
-    edgeGhost.style.transform = `translateX(${-w * 0.28 * (1 - p)}px)`;
-    edgeGhost.style.filter = `brightness(${0.88 + 0.12 * p})`;
-  }
+  if (edgeGhost) edgeGhost.style.transform = `translateX(${-w * 0.28 * (1 - p)}px)`;
+  if (edgeShade) edgeShade.style.opacity = String(0.14 * (1 - p));
 }
 function endEdgeGhost() {
   edgeGhost?.remove(); edgeGhost = null;
+  edgeShade?.remove(); edgeShade = null;
   $view.classList.remove("nav-front");
   $view.style.transform = ""; $view.style.transition = "";
 }
@@ -571,9 +583,10 @@ function endEdge() {
   if (!g.lock) return;
   const w = window.innerWidth;
   const commit = g.dx > w * 0.33 || (g.v > 0.45 && g.dx > 30);
-  const tr = `transform 280ms ${EASE_IOS}, filter 280ms ${EASE_IOS}`;
+  const tr = `transform 280ms ${EASE_IOS}, opacity 280ms ${EASE_IOS}`;
   $view.style.transition = tr;
   if (edgeGhost) edgeGhost.style.transition = tr;
+  if (edgeShade) edgeShade.style.transition = tr;
   setEdge(commit ? w : 0);
   setTimeout(() => {
     if (commit) {
@@ -924,7 +937,7 @@ function openSettings() {
     </div><input type="file" id="s-file" accept="application/json,.json" hidden>`;
 
   const footHTML = () => (S.getSession() ? `<div class="group" style="margin-top:24px"><button type="button" class="cell danger" id="s-out">Sign Out</button></div>` : "") +
-    `<p style="text-align:center;color:var(--label-2);font-size:13px;margin:22px 0 0">Focus 1.2${msg ? ` · <span class="ok">${esc(msg)}</span>` : ""}</p>`;
+    `<p style="text-align:center;color:var(--label-2);font-size:13px;margin:22px 0 0">Focus 1.3${msg ? ` · <span class="ok">${esc(msg)}</span>` : ""}</p>`;
 
   let api;
   const draw = () => { if (api) api.body.innerHTML = accountHTML() + notifHTML() + installHTML() + dataHTML() + footHTML(); };
