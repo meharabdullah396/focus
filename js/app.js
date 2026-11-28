@@ -31,19 +31,55 @@ history.replaceState({ route, depth }, "");
 const reduced = matchMedia("(prefers-reduced-motion: reduce)");
 const EASE_IOS = "cubic-bezier(.32,.72,0,1)";
 const scrollPos = {};
+const stack = { [depth]: route }; // route at each history depth (to draw the page behind)
 let edgeBack = false;
 
-// Page change: iOS-style push/pop slide (View Transitions where supported, CSS fallback otherwise).
+// Page change, iOS style: the old page is copied onto a "ghost" layer and the two slide together.
+let navAnim = null;
+function makeGhost(html, scrollY, cls) {
+  const g = document.createElement("div");
+  g.className = `ghost ${cls}`;
+  g.setAttribute("aria-hidden", "true");
+  g.innerHTML = `<div class="view-clone" style="transform:translateY(${-scrollY}px)">${html}</div>`;
+  document.body.insertBefore(g, $bar);
+  return g;
+}
+function clearNav() {
+  if (navAnim) { navAnim.anims.forEach((a) => a.cancel()); navAnim.ghost.remove(); navAnim = null; }
+  $view.classList.remove("nav-front");
+  $view.style.transform = ""; $view.style.transition = "";
+}
 function transition(dir, update, { sync = false } = {}) {
-  const slide = !sync && !edgeBack && !reduced.matches && document.startViewTransition;
-  if (!slide) { animDir = edgeBack ? "edge" : sync ? "fade" : dir; edgeBack = false; update(); return; }
-  document.documentElement.dataset.nav = dir;
-  const vt = document.startViewTransition(update);
-  vt.finished.finally(() => delete document.documentElement.dataset.nav);
+  if (edgeBack) { edgeBack = false; update(); endEdgeGhost(); return; }
+  clearNav();
+  if (sync || reduced.matches) { animDir = sync ? "fade" : null; update(); return; }
+  const oldHTML = $view.innerHTML, oldY = window.scrollY;
+  update();
+  const w = window.innerWidth;
+  const fwd = dir === "fwd";
+  const ghost = makeGhost(oldHTML, oldY, fwd ? "under" : "over");
+  const opts = { duration: fwd ? 440 : 400, easing: EASE_IOS, fill: "both" };
+  let anims;
+  if (fwd) {
+    $view.classList.add("nav-front");
+    anims = [
+      $view.animate([{ transform: `translateX(${w}px)` }, { transform: "translateX(0)" }], opts),
+      ghost.animate([{ transform: "translateX(0)", filter: "brightness(1)" }, { transform: `translateX(${-w * 0.28}px)`, filter: "brightness(.88)" }], opts),
+    ];
+  } else {
+    anims = [
+      ghost.animate([{ transform: "translateX(0)" }, { transform: `translateX(${w}px)` }], opts),
+      $view.animate([{ transform: `translateX(${-w * 0.28}px)`, filter: "brightness(.88)" }, { transform: "translateX(0)", filter: "brightness(1)" }], opts),
+    ];
+  }
+  const mine = { ghost, anims };
+  navAnim = mine;
+  anims[0].finished.then(() => { if (navAnim === mine) clearNav(); }).catch(() => {});
 }
 function go(r, opts) {
   scrollPos[depth] = window.scrollY;
   depth += 1;
+  stack[depth] = r;
   history.pushState({ route: r, depth }, "");
   route = r;
   transition("fwd", () => { render(); window.scrollTo(0, 0); }, opts);
@@ -59,6 +95,7 @@ window.addEventListener("popstate", (e) => {
   const dir = d < depth ? "back" : "fwd";
   route = e.state?.route || { name: "home" };
   depth = d;
+  stack[d] = route;
   closeAllSheets();
   transition(dir, () => { render(); window.scrollTo(0, dir === "back" ? scrollPos[d] || 0 : 0); });
 });
@@ -108,18 +145,19 @@ function softRender() {
 }
 function release() { busy = Math.max(0, busy - 1); if (!busy && pendingRender) softRender(); }
 
+function viewHTML(r) {
+  if (r.name === "list" && !SMART[r.id] && !S.getList(r.id)) r = { name: "home" };
+  if (r.name === "home") return homeHTML();
+  if (r.name === "search") return searchHTML();
+  return listHTML(r.id);
+}
 function render() {
-  let html;
   if (route.name === "list" && !SMART[route.id] && !S.getList(route.id)) route = { name: "home" };
-  if (route.name === "home") html = homeHTML();
-  else if (route.name === "search") html = searchHTML();
-  else html = listHTML(route.id);
-  $view.innerHTML = html;
+  $view.innerHTML = viewHTML(route);
   if (animDir) {
-    $view.classList.remove("view-enter", "view-back", "view-edge", "view-fade", "edge-drag", "edge-settle");
-    $view.style.transform = "";
+    $view.classList.remove("view-enter", "view-back", "view-fade");
     void $view.offsetWidth;
-    $view.classList.add({ fwd: "view-enter", back: "view-back", edge: "view-edge", fade: "view-fade" }[animDir]);
+    $view.classList.add({ fwd: "view-enter", back: "view-back", fade: "view-fade" }[animDir]);
     animDir = null;
   }
   renderBar();
@@ -282,7 +320,7 @@ function listHTML(id) {
   return `
   <div class="topbar">
     <button class="back-btn" data-act="back">${icon("chevL")}Lists</button><span class="spacer"></span>
-    ${route.name === "list" && id !== "completed" ? `<button class="icon-btn" data-act="search" aria-label="Search">${icon("search")}</button>` : ""}${right}
+    ${id !== "completed" ? `<button class="icon-btn" data-act="search" aria-label="Search">${icon("search")}</button>` : ""}${right}
   </div>
   ${eyebrow ? `<p class="eyebrow">${esc(eyebrow)}</p>` : ""}
   <h1 class="large-title" style="color:${color}">${esc(name)}</h1>
@@ -496,8 +534,14 @@ document.addEventListener("touchmove", (e) => {
   const p = e.touches[0];
   const dx = p.clientX - edge.x0, dy = p.clientY - edge.y0;
   if (!edge.lock) {
-    if (dx > 8 && dx > Math.abs(dy)) { edge.lock = true; $view.classList.add("edge-drag"); }
-    else if (Math.abs(dy) > 8 || dx < -8) { edge = null; return; }
+    if (dx > 8 && dx > Math.abs(dy)) {
+      edge.lock = true;
+      clearNav();
+      // draw the page we're going back to underneath
+      edgeGhost?.remove();
+      edgeGhost = makeGhost(viewHTML(stack[depth - 1] || { name: "home" }), scrollPos[depth - 1] || 0, "under");
+      $view.classList.add("nav-front");
+    } else if (Math.abs(dy) > 8 || dx < -8) { edge = null; return; }
     else return;
   }
   e.preventDefault();
@@ -505,23 +549,38 @@ document.addEventListener("touchmove", (e) => {
   edge.v = (p.clientX - edge.lx) / Math.max(1, now - edge.lt);
   edge.lx = p.clientX; edge.lt = now;
   edge.dx = Math.max(0, dx);
-  $view.style.transform = `translateX(${edge.dx}px)`;
+  setEdge(edge.dx);
 }, { passive: false });
+let edgeGhost = null;
+function setEdge(x) {
+  const w = window.innerWidth, p = Math.min(1, x / w);
+  $view.style.transform = `translateX(${x}px)`;
+  if (edgeGhost) {
+    edgeGhost.style.transform = `translateX(${-w * 0.28 * (1 - p)}px)`;
+    edgeGhost.style.filter = `brightness(${0.88 + 0.12 * p})`;
+  }
+}
+function endEdgeGhost() {
+  edgeGhost?.remove(); edgeGhost = null;
+  $view.classList.remove("nav-front");
+  $view.style.transform = ""; $view.style.transition = "";
+}
 function endEdge() {
   if (!edge) return;
   const g = edge; edge = null;
   if (!g.lock) return;
   const w = window.innerWidth;
   const commit = g.dx > w * 0.33 || (g.v > 0.45 && g.dx > 30);
-  $view.classList.remove("edge-drag");
-  $view.classList.add("edge-settle");
-  $view.style.transform = commit ? `translateX(${w}px)` : "";
+  const tr = `transform 280ms ${EASE_IOS}, filter 280ms ${EASE_IOS}`;
+  $view.style.transition = tr;
+  if (edgeGhost) edgeGhost.style.transition = tr;
+  setEdge(commit ? w : 0);
   setTimeout(() => {
     if (commit) {
       edgeBack = true; back();
-      setTimeout(() => { if ($view.style.transform) { $view.style.transform = ""; $view.classList.remove("edge-settle"); } }, 700);
-    } else $view.classList.remove("edge-settle");
-  }, commit ? 200 : 320);
+      setTimeout(() => { if (edgeGhost) { edgeBack = false; endEdgeGhost(); } }, 800); // safety net
+    } else endEdgeGhost();
+  }, 290);
 }
 document.addEventListener("touchend", endEdge);
 document.addEventListener("touchcancel", endEdge);
@@ -865,7 +924,7 @@ function openSettings() {
     </div><input type="file" id="s-file" accept="application/json,.json" hidden>`;
 
   const footHTML = () => (S.getSession() ? `<div class="group" style="margin-top:24px"><button type="button" class="cell danger" id="s-out">Sign Out</button></div>` : "") +
-    `<p style="text-align:center;color:var(--label-2);font-size:13px;margin:22px 0 0">Focus 1.1${msg ? ` · <span class="ok">${esc(msg)}</span>` : ""}</p>`;
+    `<p style="text-align:center;color:var(--label-2);font-size:13px;margin:22px 0 0">Focus 1.2${msg ? ` · <span class="ok">${esc(msg)}</span>` : ""}</p>`;
 
   let api;
   const draw = () => { if (api) api.body.innerHTML = accountHTML() + notifHTML() + installHTML() + dataHTML() + footHTML(); };
