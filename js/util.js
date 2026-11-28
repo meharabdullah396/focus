@@ -82,44 +82,136 @@ export function greeting() {
 
 export const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
-// ---- Smart quick-add parser: "Call mom tomorrow 7pm !!" ----
-const WDS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
-export function parseQuick(input) {
+// ---- Smart quick-add parser (English + Roman Urdu) ----
+// "Call mom tomorrow 7pm !!", "kal subah 11 bjy doctor", "dawai 30 min baad", "gym roz shaam 6 baje"
+const RX = (src) => new RegExp(`(?:^|\\s)(?:${src})(?=[\\s,.;!?]|$)`, "i");
+const WEEKDAYS = [
+  ["sun(?:day)?|itwa+r|itva+r", 0], ["mon(?:day)?|pir|somwa+r", 1], ["tue(?:s|sday)?|mangal", 2],
+  ["wed(?:nesday)?|budh(?:wa+r)?", 3], ["thu(?:r|rs|rsday)?|jume?ra+t|jumai?ra+t", 4],
+  ["fri(?:day)?|jum+a+h?", 5], ["sat(?:urday)?|sanichar", 6],
+];
+const PARTS = {
+  morning: "subah|subha|subh|sobah|sawere|savere|morning",
+  noon: "dopahar|dopehar|dupahar|dupehar|dophar|afternoon",
+  evening: "shaam|sham|evening",
+  night: "raat|rat|night",
+};
+const BAJE = "baje|bajay|bajey|bajy|baji|bje|bjy|bjay|bj|o'?\\s?clock|oclock";
+const UNITS = "minutes|minute|mins|min|mint|mnt|hours|hour|hrs|hr|ghante|ghanta|ghanty|ghantay|ghantey";
+
+export function parseQuick(input, { baseDate = null, now = new Date() } = {}) {
   let text = " " + input + " ";
   const out = {};
-  const take = (re, fn) => {
-    const m = text.match(re);
-    if (m) { fn(m); text = text.replace(m[0], " "); return true; }
-    return false;
+  const take = (src, fn) => {
+    const m = text.match(RX(src));
+    if (!m) return false;
+    fn(m); text = text.replace(m[0], " ");
+    return true;
   };
-  const t = today();
-  take(/\s(every\s?day|everyday|daily|har\s+roz|roz)\s/i, () => (out.repeat = "daily"));
-  take(/\s(every\s+weekday|weekdays)\s/i, () => (out.repeat = "weekdays"));
-  take(/\s(every\s+week|weekly)\s/i, () => (out.repeat = "weekly"));
-  take(/\s(every\s+month|monthly)\s/i, () => (out.repeat = "monthly"));
-  take(/\s(tonight)\s/i, () => { out.due_date = t; out._tonight = true; });
-  take(/\s(today|aaj)\s/i, () => (out.due_date = t));
-  take(/\s(tomorrow|tmrw|tmr|kal)\s/i, () => (out.due_date = addDays(t, 1)));
-  take(/\s(next\s+week)\s/i, () => (out.due_date = addDays(t, 7)));
-  take(/\s(?:on\s+)?(sun|mon|tue|tues|wed|thu|thur|thurs|fri|sat)(?:day|nesday|rsday|urday)?\s/i, (m) => {
-    const want = WDS.indexOf(m[1].slice(0, 3).toLowerCase());
-    const cur = new Date().getDay();
-    out.due_date = addDays(t, (want - cur + 7) % 7);
+  const t = ymd(now);
+
+  // Repeats
+  take("every\\s?day|everyday|daily|har\\s+roz|har\\s+din|rozana|rozaana|roz", () => (out.repeat = "daily"));
+  take("every\\s+weekday|weekdays", () => (out.repeat = "weekdays"));
+  take("every\\s+week|weekly|har\\s+haft[aey]+|har\\s+hafty", () => (out.repeat = "weekly"));
+  take("every\\s+month|monthly|har\\s+mahin[aey]+|har\\s+mahiny", () => (out.repeat = "monthly"));
+
+  // "in 10 min", "30 min baad", "2 ghante baad"
+  take(`in\\s+(\\d{1,3})\\s*(${UNITS})|(\\d{1,3})\\s*(${UNITS})\\s+(?:baad|bad|later|mein|men|main|me)`, (m) => {
+    const n = Number(m[1] || m[3]);
+    const hours = /^(h|g)/i.test(m[2] || m[4]);
+    const d = new Date(now.getTime() + n * (hours ? 3600000 : 60000));
+    out.due_date = ymd(d);
+    out.due_time = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    out._rel = true;
   });
-  take(/\s(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s?(am|pm)\s/i, (m) => {
-    let h = Number(m[1]) % 12; if (m[3].toLowerCase() === "pm") h += 12;
-    out.due_time = `${pad(h)}:${m[2] || "00"}`;
-  }) || take(/\sat\s+(\d{1,2}):(\d{2})\s/i, (m) => {
-    if (Number(m[1]) < 24) out.due_time = `${pad(Number(m[1]))}:${m[2]}`;
-  });
-  take(/\s(!{1,3})\s/, (m) => (out.priority = m[1].length));
+
+  let part = null;
+  if (!out._rel) {
+    // Dates
+    take("tonight|aa?j\\s+raa?t", () => { out.due_date = t; part = "night"; out._tonight = true; });
+    take("today|aaj|aj", () => (out.due_date = t));
+    take("day\\s+after\\s+tomorrow|parson|parso|parsun|parsoon|parsoo", () => (out.due_date = addDays(t, 2)));
+    take("tomorrow|tmrw|tmr|kal|kl", () => (out.due_date = addDays(t, 1)));
+    take("next\\s+week|agl[aey]+\\s+haft[aey]+|agly\\s+hafty", () => (out.due_date = addDays(t, 7)));
+    for (const [names, want] of WEEKDAYS) {
+      if (take(`(?:on\\s+)?(?:${names})(?:\\s+ko)?`, () => (out.due_date = addDays(t, (want - now.getDay() + 7) % 7)))) break;
+    }
+
+    // Part of day (only removed from the title when a time goes with it)
+    let partMatch = null;
+    for (const [k, src] of Object.entries(PARTS)) {
+      const m = text.match(RX(`(?:${src})(?:\\s+(?:ko|k|ke|ky|kay|ki|me|mein))?`));
+      if (m) { part ||= k; partMatch = m[0]; break; }
+    }
+
+    // Times
+    let clock = null; // { h, mi, mer, fuzzy }
+    const num = (s) => Number(s);
+    take("(?:at\\s+|@\\s*)?(\\d{1,2})(?:[:.](\\d{2}))?\\s*([ap])\\.?\\s?m\\.?", (m) => {
+      clock = { h: num(m[1]), mi: num(m[2] || 0), mer: m[3].toLowerCase() };
+    }) ||
+    take(`(?:(sa+r?d?h?[ae]+y?|sa+r[aey]+|sady|sadhy|sarhy|sawa+|swa|pa?o?u?ne?y?|paune|pony)\\s+)?(\\d{1,2})(?:[:.](\\d{2}))?\\s*(?:${BAJE})`, (m) => {
+      let h = num(m[2]), mi = num(m[3] || 0);
+      const f = (m[1] || "").toLowerCase();
+      if (/^saw|^swa/.test(f)) mi = 15;
+      else if (/^p/.test(f)) { mi = 45; h = h - 1 || 12; }
+      else if (f) mi = 30;
+      clock = { h, mi, fuzzy: true };
+    }) ||
+    take(`(dedh|dairh|derh|dhai|dhaai|dhae|dhaee)\\s*(?:${BAJE})`, (m) => {
+      clock = { h: /^d(e|ai)/i.test(m[1]) ? 1 : 2, mi: 30, fuzzy: true };
+    }) ||
+    take("(?:at|@)\\s*(\\d{1,2})(?:[:.](\\d{2}))?", (m) => {
+      clock = { h: num(m[1]), mi: num(m[2] || 0), fuzzy: !/^0/.test(m[1]) };
+    }) ||
+    take("(\\d{1,2}):(\\d{2})", (m) => {
+      clock = { h: num(m[1]), mi: num(m[2]), fuzzy: !/^0/.test(m[1]) };
+    });
+
+    if (clock && clock.h <= 24 && clock.mi < 60) {
+      if (partMatch) text = text.replace(partMatch, " ");
+      const date = out.due_date || baseDate || t;
+      let h = toHour24(clock, part);
+      const at = (hh, dd) => new Date(`${dd}T${pad(hh)}:${pad(clock.mi)}:00`);
+      let day = date;
+      if (day === t && at(h, day) <= now) {
+        // "11 bjy" said at 3 PM means 11 PM; otherwise a time that already passed means tomorrow
+        if (clock.fuzzy && !part && h < 12 && at(h + 12, day) > now) h += 12;
+        else if (!out.due_date) day = addDays(t, 1);
+      }
+      out.due_date = day;
+      out.due_time = `${pad(h % 24)}:${pad(clock.mi)}`;
+    }
+  }
+
+  // Priority: "!!!" or "urgent / zaroori"
+  take("(!{1,3})", (m) => (out.priority = m[1].length));
+  if (!out.priority) {
+    const m = text.match(/(\S)(!{1,3})\s*$/);
+    if (m) { out.priority = m[2].length; text = text.replace(/!{1,3}\s*$/, " "); }
+  }
+  take("urgent|zaroori|zaruri|zarori|zaroorii", () => (out.priority = 3));
+
   if (out._tonight && !out.due_time) out.due_time = "20:00";
-  delete out._tonight;
-  if (out.due_time && !out.due_date) out.due_date = t;
-  if (out.repeat && !out.due_date) out.due_date = t;
+  delete out._tonight; delete out._rel;
+  if (out.repeat && !out.due_date) out.due_date = baseDate || t;
   out.title = text.replace(/\s+/g, " ").trim();
   out.found = Object.keys(out).some((k) => k !== "title");
   return out;
+}
+
+function toHour24({ h, mer, fuzzy }, part) {
+  if (mer) return (h % 12) + (mer === "p" ? 12 : 0);
+  if (h >= 13 || h === 0 || !fuzzy) return h;
+  switch (part) {
+    case "morning": return h % 12;
+    case "noon": return h === 12 ? 12 : h <= 6 ? h + 12 : h;
+    case "evening": return h === 12 ? 12 : h + 12;
+    case "night": return h === 12 ? 0 : h >= 5 ? h + 12 : h;
+  }
+  if (h === 12) return 12;
+  return h >= 7 ? h : h + 12; // 7–11 → morning, 1–6 → afternoon/evening
 }
 
 export function debounce(fn, ms) {

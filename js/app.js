@@ -28,26 +28,70 @@ let searchQ = "";
 const showDone = {};
 history.replaceState({ route, depth }, "");
 
-function go(r) {
+const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+const EASE_IOS = "cubic-bezier(.32,.72,0,1)";
+const scrollPos = {};
+let edgeBack = false;
+
+// Page change: iOS-style push/pop slide (View Transitions where supported, CSS fallback otherwise).
+function transition(dir, update, { sync = false } = {}) {
+  const slide = !sync && !edgeBack && !reduced.matches && document.startViewTransition;
+  if (!slide) { animDir = edgeBack ? "edge" : sync ? "fade" : dir; edgeBack = false; update(); return; }
+  document.documentElement.dataset.nav = dir;
+  const vt = document.startViewTransition(update);
+  vt.finished.finally(() => delete document.documentElement.dataset.nav);
+}
+function go(r, opts) {
+  scrollPos[depth] = window.scrollY;
   depth += 1;
   history.pushState({ route: r, depth }, "");
-  route = r; animDir = "fwd";
-  render();
-  window.scrollTo(0, 0);
+  route = r;
+  transition("fwd", () => { render(); window.scrollTo(0, 0); }, opts);
 }
 function back() {
   if (depth > 0) { history.back(); return; }
-  route = { name: "home" }; animDir = "back";
+  route = { name: "home" };
   history.replaceState({ route, depth: 0 }, "");
-  render();
+  transition("back", () => { render(); window.scrollTo(0, scrollPos[0] || 0); });
 }
 window.addEventListener("popstate", (e) => {
+  const d = e.state?.depth || 0;
+  const dir = d < depth ? "back" : "fwd";
   route = e.state?.route || { name: "home" };
-  depth = e.state?.depth || 0;
-  animDir = "back";
+  depth = d;
   closeAllSheets();
-  render();
+  transition(dir, () => { render(); window.scrollTo(0, dir === "back" ? scrollPos[d] || 0 : 0); });
 });
+
+// In-place updates: rows glide to their new spot, new rows fade in (FLIP).
+function flip(update) {
+  if (reduced.matches) { update(); return; }
+  const first = new Map();
+  $view.querySelectorAll("[data-k]").forEach((el) => first.set(el.dataset.k, el.getBoundingClientRect().top));
+  update();
+  if (!first.size) return;
+  $view.querySelectorAll("[data-k]").forEach((el) => {
+    const top = first.get(el.dataset.k);
+    if (top === undefined) {
+      el.animate([{ opacity: 0, transform: "translateY(-6px) scale(.985)" }, { opacity: 1, transform: "none" }], { duration: 340, easing: EASE_IOS });
+      return;
+    }
+    const dy = top - el.getBoundingClientRect().top;
+    if (Math.abs(dy) > 0.5) el.animate([{ transform: `translateY(${dy}px)` }, { transform: "none" }], { duration: 420, easing: EASE_IOS });
+  });
+}
+
+// Light tap on iPhone (iOS 18 Safari gives haptics for switch inputs).
+function haptic() {
+  if (!isIOS()) return;
+  try {
+    const l = document.createElement("label");
+    const i = document.createElement("input");
+    i.type = "checkbox"; i.setAttribute("switch", "");
+    l.style.display = "none"; l.append(i); document.body.append(l);
+    l.click(); l.remove();
+  } catch {}
+}
 
 // ---------------- Rendering ----------------
 let busy = 0, pendingRender = false;
@@ -58,8 +102,8 @@ S.subscribe(() => {
 function softRender() {
   pendingRender = false;
   if (route.name === "search" && document.getElementById("results")) {
-    document.getElementById("results").innerHTML = resultsHTML();
-  } else render();
+    flip(() => (document.getElementById("results").innerHTML = resultsHTML()));
+  } else flip(render);
   refreshSheets.forEach((fn) => fn());
 }
 function release() { busy = Math.max(0, busy - 1); if (!busy && pendingRender) softRender(); }
@@ -72,13 +116,29 @@ function render() {
   else html = listHTML(route.id);
   $view.innerHTML = html;
   if (animDir) {
-    $view.classList.remove("view-enter", "view-back");
+    $view.classList.remove("view-enter", "view-back", "view-edge", "view-fade", "edge-drag", "edge-settle");
+    $view.style.transform = "";
     void $view.offsetWidth;
-    $view.classList.add(animDir === "fwd" ? "view-enter" : "view-back");
+    $view.classList.add({ fwd: "view-enter", back: "view-back", edge: "view-edge", fade: "view-fade" }[animDir]);
     animDir = null;
   }
   renderBar();
   openRow = null;
+  animateMeters();
+}
+
+// Progress ring and bar glide from their last value instead of jumping.
+const meterFrom = {};
+function animateMeters() {
+  $view.querySelectorAll("[data-meter]").forEach((el) => {
+    const k = el.dataset.meter, to = Number(el.dataset.to);
+    const from = meterFrom[k] ?? 0;
+    meterFrom[k] = to;
+    if (from === to) return;
+    const set = (v) => (k === "ring" ? el.style.setProperty("--p", v) : (el.style.width = `${v * 100}%`));
+    set(from);
+    requestAnimationFrame(() => requestAnimationFrame(() => set(to)));
+  });
 }
 
 function renderBar() {
@@ -119,7 +179,7 @@ function homeHTML() {
   <p class="eyebrow">${esc(longToday())}</p>
   <h1 class="large-title">${greeting()}</h1>
   <button class="hero" data-act="open" data-id="today">
-    <span class="ring" style="--p:${pct}"><svg viewBox="0 0 64 64" aria-hidden="true"><circle class="track" cx="32" cy="32" r="26"/><circle class="bar" cx="32" cy="32" r="26"/></svg>
+    <span class="ring" style="--p:${pct}" data-meter="ring" data-to="${pct}"><svg viewBox="0 0 64 64" aria-hidden="true"><circle class="track" cx="32" cy="32" r="26"/><circle class="bar" cx="32" cy="32" r="26"/></svg>
       <span class="pct">${Math.round(pct * 100)}%</span></span>
     <span class="txt"><span class="big" style="display:block">${big}</span><span class="small" style="display:block">${small}</span></span>
     <span class="chev">${icon("chevR")}</span>
@@ -151,7 +211,7 @@ function rowHTML(t, o = {}) {
   const p = t.priority || 0;
   const pm = p ? `<span class="pm p${p}" aria-label="${["", "Low", "Medium", "High"][p]} priority">${"!".repeat(p)}</span>` : "";
   const note = t.notes ? `<span class="rnote">${esc(t.notes)}</span>` : "";
-  return `<div class="swipe" data-id="${t.id}">
+  return `<div class="swipe" data-id="${t.id}" data-k="t:${t.id}">
     <div class="act-left" aria-hidden="true"><span class="inner">${icon("check")}<span class="lbl">${t.completed ? "Undo" : "Done"}</span></span></div>
     <div class="act-right">${t.completed ? "" : `<button class="tmr" data-act="tomorrow" data-id="${t.id}">${icon("forward")}<span class="lbl">Tomorrow</span></button>`}
       <button class="del" data-act="delete" data-id="${t.id}">${icon("trash")}<span class="lbl">Delete</span></button></div>
@@ -166,12 +226,12 @@ function rowHTML(t, o = {}) {
 
 function groupHTML(label, tasks, o = {}) {
   if (!tasks.length) return "";
-  const lab = label ? `<div class="group-label ${o.red ? "red" : ""}" ${o.lc ? `style="--lc:${o.lc}"` : ""}>${o.lc ? '<i class="dot"></i>' : ""}${esc(label)}<span class="count">${tasks.length}</span></div>` : `<div style="height:8px"></div>`;
+  const lab = label ? `<div class="group-label ${o.red ? "red" : ""}" data-k="g:${esc(label)}" ${o.lc ? `style="--lc:${o.lc}"` : ""}>${o.lc ? '<i class="dot"></i>' : ""}${esc(label)}<span class="count">${tasks.length}</span></div>` : `<div style="height:8px"></div>`;
   return `${lab}<div class="tasks">${tasks.map((t) => rowHTML(t, o)).join("")}</div>`;
 }
 
 function emptyHTML(title, text, ic = "checkCircle") {
-  return `<div class="empty pop-in"><div class="bubble">${icon(ic)}</div><h3>${title}</h3><p>${text}</p></div>`;
+  return `<div class="empty" data-k="empty:${esc(title)}"><div class="bubble">${icon(ic)}</div><h3>${title}</h3><p>${text}</p></div>`;
 }
 
 function listHTML(id) {
@@ -234,13 +294,13 @@ function progressLine(s) {
   const total = s.today.length + s.doneToday.length;
   const pct = Math.round((s.doneToday.length / total) * 100);
   return `<div style="display:flex;align-items:center;gap:10px;margin:-6px 4px 4px;color:var(--label-2);font-size:15px">
-    <span style="flex:1;height:6px;border-radius:3px;background:var(--fill);overflow:hidden"><span style="display:block;height:100%;width:${pct}%;background:var(--accent);border-radius:3px;transition:width .4s var(--ease-out)"></span></span>
+    <span style="flex:1;height:6px;border-radius:3px;background:var(--fill);overflow:hidden"><span data-meter="bar" data-to="${pct / 100}" style="display:block;height:100%;width:${pct}%;background:var(--accent);border-radius:3px;transition:width .6s var(--ease-out)"></span></span>
     <span>${s.doneToday.length}/${total} done</span></div>`;
 }
 
 function doneToggle(id, done, o) {
   const open = showDone[id];
-  return `<button class="show-more" data-act="toggle-done">${open ? "Hide" : "Show"} Completed (${done.length})</button>` +
+  return `<button class="show-more" data-act="toggle-done" data-k="more">${open ? "Hide" : "Show"} Completed (${done.length})</button>` +
     (open ? groupHTML("", done, o) : "");
 }
 
@@ -288,21 +348,23 @@ function onCheck(id, row) {
   const t = S.getTask(id); if (!t) return;
   if (t.completed) { S.uncompleteTask(id); toast("Marked as not done"); return; }
   busy++;
+  haptic();
   row?.classList.add("completing");
   const wrap = row?.closest(".swipe");
-  setTimeout(() => collapse(wrap), 380);
+  setTimeout(() => collapse(wrap), 420);
   setTimeout(() => {
     const repeating = t.repeat && t.repeat !== "none";
     const undo = S.completeTask(id);
     release();
     toast(repeating ? `Done · next ${fmtDate(t.due_date)}` : "Completed", undo);
-  }, 680);
+  }, 760);
 }
 
 function doDelete(id, wrap) {
   busy++;
+  haptic();
   collapse(wrap);
-  setTimeout(() => { const undo = S.deleteTask(id); release(); toast("Task deleted", undo); }, 300);
+  setTimeout(() => { const undo = S.deleteTask(id); release(); toast("Task deleted", undo); }, 340);
 }
 
 function moveTomorrow(id, wrap) {
@@ -339,7 +401,7 @@ document.addEventListener("click", (e) => {
     case "open": go({ name: "list", id }); break;
     case "back": back(); break;
     case "search":
-      go({ name: "search" });
+      go({ name: "search" }, { sync: true }); // sync so the keyboard can open in the same tap
       document.getElementById("q")?.focus();
       break;
     case "settings": openSettings(); break;
@@ -350,7 +412,7 @@ document.addEventListener("click", (e) => {
     case "new-task": openTaskEditor(null, newTaskDefaults()); break;
     case "new-list": openListEditor(null); break;
     case "edit-list": openListEditor(route.id); break;
-    case "toggle-done": showDone[route.id] = !showDone[route.id]; render(); break;
+    case "toggle-done": showDone[route.id] = !showDone[route.id]; flip(render); break;
     case "clear-completed": {
       const undo = S.clearCompleted(); toast("Completed tasks cleared", undo); break;
     }
@@ -371,7 +433,7 @@ function closeSwipe(wrap) {
 $view.addEventListener("pointerdown", (e) => {
   const row = e.target.closest(".row");
   if (!row || e.button > 0 || e.target.closest(".check")) return;
-  if (e.clientX < 22) return; // leave the iOS edge-swipe-back alone
+  if (e.clientX < EDGE && route.name !== "home") return; // edge swipe = go back
   const wrap = row.parentElement;
   if (openRow && openRow !== wrap) closeSwipe(openRow);
   sw = { wrap, row, id: wrap.dataset.id, x0: e.clientX, y0: e.clientY, base: wrap === openRow ? -actW(wrap) : 0, lock: null, x: 0, pid: e.pointerId };
@@ -420,6 +482,50 @@ function endSwipe(e) {
 $view.addEventListener("pointerup", endSwipe);
 $view.addEventListener("pointercancel", endSwipe);
 
+// ---------------- Edge swipe back (the Home Screen app has no browser back gesture) ----------------
+const EDGE = 24;
+let edge = null;
+document.addEventListener("touchstart", (e) => {
+  if (route.name === "home" || openSheets.length || e.touches.length !== 1) return;
+  const p = e.touches[0];
+  if (p.clientX > EDGE) return;
+  edge = { x0: p.clientX, y0: p.clientY, dx: 0, lock: false, lx: p.clientX, lt: performance.now(), v: 0 };
+}, { passive: true });
+document.addEventListener("touchmove", (e) => {
+  if (!edge) return;
+  const p = e.touches[0];
+  const dx = p.clientX - edge.x0, dy = p.clientY - edge.y0;
+  if (!edge.lock) {
+    if (dx > 8 && dx > Math.abs(dy)) { edge.lock = true; $view.classList.add("edge-drag"); }
+    else if (Math.abs(dy) > 8 || dx < -8) { edge = null; return; }
+    else return;
+  }
+  e.preventDefault();
+  const now = performance.now();
+  edge.v = (p.clientX - edge.lx) / Math.max(1, now - edge.lt);
+  edge.lx = p.clientX; edge.lt = now;
+  edge.dx = Math.max(0, dx);
+  $view.style.transform = `translateX(${edge.dx}px)`;
+}, { passive: false });
+function endEdge() {
+  if (!edge) return;
+  const g = edge; edge = null;
+  if (!g.lock) return;
+  const w = window.innerWidth;
+  const commit = g.dx > w * 0.33 || (g.v > 0.45 && g.dx > 30);
+  $view.classList.remove("edge-drag");
+  $view.classList.add("edge-settle");
+  $view.style.transform = commit ? `translateX(${w}px)` : "";
+  setTimeout(() => {
+    if (commit) {
+      edgeBack = true; back();
+      setTimeout(() => { if ($view.style.transform) { $view.style.transform = ""; $view.classList.remove("edge-settle"); } }, 700);
+    } else $view.classList.remove("edge-settle");
+  }, commit ? 200 : 320);
+}
+document.addEventListener("touchend", endEdge);
+document.addEventListener("touchcancel", endEdge);
+
 // ---------------- Sheets ----------------
 const refreshSheets = new Set();
 const openSheets = [];
@@ -459,9 +565,22 @@ function openSheet({ title, left = "Cancel", right, body, tall = false, onRight,
   // drag down to dismiss
   const head = sheet.querySelector(".sheet-head"), grab = sheet.querySelector(".grabber");
   let d = null;
-  const down = (e) => { if (e.target.closest("button")) return; d = { y0: e.clientY, dy: 0, pid: e.pointerId }; sheet.classList.add("dragging"); e.currentTarget.setPointerCapture(e.pointerId); };
-  const move = (e) => { if (!d || e.pointerId !== d.pid) return; d.dy = Math.max(0, e.clientY - d.y0); sheet.style.transform = `translateY(${d.dy}px)`; };
-  const up = () => { if (!d) return; sheet.classList.remove("dragging"); sheet.style.transform = ""; if (d.dy > 110) close(); d = null; };
+  const down = (e) => { if (e.target.closest("button")) return; d = { y0: e.clientY, dy: 0, pid: e.pointerId, ly: e.clientY, lt: performance.now(), v: 0 }; sheet.classList.add("dragging"); scrim.style.transition = "none"; e.currentTarget.setPointerCapture(e.pointerId); };
+  const move = (e) => {
+    if (!d || e.pointerId !== d.pid) return;
+    const raw = e.clientY - d.y0;
+    d.dy = raw > 0 ? raw : -Math.sqrt(-raw) * 2; // a little rubber-band when pulled up
+    const now = performance.now();
+    d.v = (e.clientY - d.ly) / Math.max(1, now - d.lt); d.ly = e.clientY; d.lt = now;
+    sheet.style.transform = `translateY(${d.dy}px)`;
+    scrim.style.opacity = String(Math.max(0, 1 - Math.max(0, d.dy) / (sheet.offsetHeight || 1)));
+  };
+  const up = () => {
+    if (!d) return;
+    sheet.classList.remove("dragging"); sheet.style.transform = ""; scrim.style.transition = ""; scrim.style.opacity = "";
+    if (d.dy > 110 || (d.v > 0.5 && d.dy > 20)) close();
+    d = null;
+  };
   [head, grab].forEach((h) => { h.addEventListener("pointerdown", down); h.addEventListener("pointermove", move); h.addEventListener("pointerup", up); h.addEventListener("pointercancel", up); });
 
   mount?.(api);
@@ -545,7 +664,7 @@ async function openTaskEditor(id, defaults = {}) {
       title.addEventListener("input", () => {
         autoGrow(title);
         if (!existing) {
-          parsed = parseQuick(title.value);
+          parsed = parseQuick(title.value, { baseDate: manual.has("due_date") ? d.due_date : base.due_date });
           for (const f of ["due_date", "due_time", "repeat", "priority"]) {
             if (manual.has(f)) continue;
             d[f] = f in parsed ? parsed[f] : base[f];
@@ -746,7 +865,7 @@ function openSettings() {
     </div><input type="file" id="s-file" accept="application/json,.json" hidden>`;
 
   const footHTML = () => (S.getSession() ? `<div class="group" style="margin-top:24px"><button type="button" class="cell danger" id="s-out">Sign Out</button></div>` : "") +
-    `<p style="text-align:center;color:var(--label-2);font-size:13px;margin:22px 0 0">Focus 1.0${msg ? ` · <span class="ok">${esc(msg)}</span>` : ""}</p>`;
+    `<p style="text-align:center;color:var(--label-2);font-size:13px;margin:22px 0 0">Focus 1.1${msg ? ` · <span class="ok">${esc(msg)}</span>` : ""}</p>`;
 
   let api;
   const draw = () => { if (api) api.body.innerHTML = accountHTML() + notifHTML() + installHTML() + dataHTML() + footHTML(); };
